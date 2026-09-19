@@ -93,6 +93,6 @@ public class PositionSync {
     private static void send(MinecraftClient client, String name, String payload) {
         ClientPlayNetworkHandler h = client.getNetworkHandler();
         if (h == null) return;
-        h.sendCommand("msg " + name + " " + payload);
+        h.sendChatCommand("msg " + name + " " + payload);
     }
 }
