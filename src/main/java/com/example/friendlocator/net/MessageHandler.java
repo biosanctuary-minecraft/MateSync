@@ -17,9 +17,11 @@ public class MessageHandler {
     private static final Set<String> declinedUs = new HashSet<>();
 
     public static void register() {
-        // шёпоты /msg приходят как game или system сообщения — перехватываем оба типа
+        // шёпоты /msg приходят либо как chat-сообщения (ваниль), либо как game-сообщения
+        // (некоторые плагины) — перехватываем оба типа
         ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> onMessage(message));
-        ClientReceiveMessageEvents.ALLOW_SYSTEM.register(message -> onMessage(message));
+        ClientReceiveMessageEvents.ALLOW_CHAT.register(
+                (message, signedMessage, sender, params, timestamp) -> onMessage(message));
     }
 
     public static boolean isIgnored(String name) {
