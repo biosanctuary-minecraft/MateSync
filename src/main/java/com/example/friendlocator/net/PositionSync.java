@@ -33,6 +33,11 @@ public class PositionSync {
         tick++;
 
         List<String> friends = FriendLocatorClient.config.friends;
+        // на случай, если свой ник уже попал в список (баг старой версии)
+        String self = client.player.getGameProfile().getName();
+        if (friends.removeIf(n -> n.equalsIgnoreCase(self))) {
+            FriendLocatorClient.config.save();
+        }
         if (friends.isEmpty()) return;
 
         // держим суммарный расход чата ~1 сообщение в секунду,
@@ -92,7 +97,8 @@ public class PositionSync {
 
     private static void send(MinecraftClient client, String name, String payload) {
         ClientPlayNetworkHandler h = client.getNetworkHandler();
-        if (h == null) return;
+        if (h == null || client.player == null) return;
+        if (name.equalsIgnoreCase(client.player.getGameProfile().getName())) return; // не шлём себе
         h.sendChatCommand("msg " + name + " " + payload);
     }
 }
