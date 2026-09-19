@@ -46,6 +46,11 @@ public class MessageHandler {
 
     private static void handle(Protocol.Payload p) {
         MinecraftClient client = MinecraftClient.getInstance();
+        // сервер присылает нам эхо наших же /msg («You whisper to ...») — игнорируем его
+        if (client.player != null
+                && p.from().equalsIgnoreCase(client.player.getGameProfile().getName())) {
+            return;
+        }
         switch (p.op()) {
             case "inv" -> onInvite(client, p.from());
             case "acc" -> onAccepted(client, p.from());
