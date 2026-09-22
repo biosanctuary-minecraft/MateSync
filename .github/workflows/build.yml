@@ -20,7 +20,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.14
+          gradle-version: 9.5.1
 
       - name: Build
         run: gradle build --stacktrace
@@ -28,5 +28,5 @@ jobs:
       - name: Upload jar
         uses: actions/upload-artifact@v4
         with:
-          name: friend-locator
+          name: MateSync
           path: build/libs/*.jar
