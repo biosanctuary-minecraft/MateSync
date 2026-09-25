@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "friendlocator",
+  "version": "${version}",
+  "name": "MateSync",
+  "description": "Координаты друзей на любом сервере: запросы дружбы, метки в мире, HUD, плавная синхронизация.",
+  "authors": ["yourname"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.friendlocator.FriendLocatorClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.8",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
