@@ -2,7 +2,6 @@ package com.example.friendlocator.net;
 
 import com.example.friendlocator.FriendLocatorClient;
 import com.example.friendlocator.config.FriendConfig;
-import com.example.friendlocator.sync.FriendStates;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
@@ -37,9 +36,6 @@ public final class Relay {
             .connectTimeout(Duration.ofSeconds(10)).build();
     private static final SecureRandom RNG = new SecureRandom();
 
-    /** Недавние позиции (t, x, y, z) — для оценки скорости. */
-    private static final java.util.ArrayDeque<double[]> samples = new java.util.ArrayDeque<>();
-
     private static volatile int generation = 0;
     private static volatile Stream<String> stream;
     private static volatile String status = "не подключено";
@@ -47,14 +43,36 @@ public final class Relay {
     private static volatile String base = "";
     private static volatile String topic = "";
     private static volatile byte[] key;
+
+    // --- состояние отправки через relay ---
     private static long lastSent = 0;
     private static Vec3 sentPos = Vec3.ZERO;
-    private static Vec3 sentVel = Vec3.ZERO;
     private static String sentDim = "";
+    private static float sentHp = -1f;
+    private static float sentMaxHp = 20f;
+
+    /** Отслеживание остановки игрока для досылки финальной точки в relay-режиме. */
+    private static Vec3 stillAnchorPos = null;
+    private static long stillSinceMs = 0;
+
+    // --- состояние отправки через прямой TCP-канал ---
+    private static final long DIRECT_MOVE_INTERVAL_MS = 60;
+    private static final long DIRECT_IDLE_INTERVAL_MS = 1000;
+    private static long lastDirect = 0;
+    private static Vec3 lastDirectPos = null;
+    private static String lastDirectDim = "";
+    private static float lastDirectHp = -1f;
+    private static float lastDirectMaxHp = 20f;
 
     // --- защита от лимита 429 (у публичного ntfy.sh: запас 60 запросов, +1 каждые 5 с) ---
-    /** Отправка, если реальная позиция ушла от той, что видит друг, дальше этого (блоков). */
+    /** Отправка, если реальное смещение от последней отправленной точки превысило порог (блоков). */
     private static final double ERROR_BLOCKS = 2.0;
+    /** Длительность покоя (смещение < 0.05 блока), после которой досылаем точную финальную точку. */
+    private static final long STOP_SETTLE_MS = 280;
+    /** Минимальное расхождение с последней отправленной точкой для досылки остановки (блоков). */
+    private static final double STOP_SETTLE_DIST = 0.15;
+    /** Порог микродвижения, в пределах которого игрок считается стоящим на месте (блоков). */
+    private static final double STILL_EPS_SQR = 0.05 * 0.05;
     /** Раз в столько мс шлём «я тут», даже если стоим на месте. */
     private static final long HEARTBEAT_MS = 8000;
     /** Запас токенов, который не тратим на обычные обновления — остаётся для «я тут». */
@@ -81,8 +99,13 @@ public final class Relay {
         return rxNote;
     }
 
+    /** Статус только relay-канала (без приписки прямого соединения). */
+    public static String relayStatus() {
+        return System.currentTimeMillis() < blockedUntil ? status + " (лимит, пауза)" : status;
+    }
+
     public static String status() {
-        String s = System.currentTimeMillis() < blockedUntil ? status + " (лимит, пауза)" : status;
+        String s = relayStatus();
         if (Direct.enabled()) s += " | прямое: " + Direct.status();
         return s;
     }
@@ -121,6 +144,22 @@ public final class Relay {
         forgotten.add(name.toLowerCase(Locale.ROOT));
     }
 
+    private static void resetSendState() {
+        lastSent = 0;
+        sentPos = Vec3.ZERO;
+        sentDim = "";
+        sentHp = -1f;
+        sentMaxHp = 20f;
+        stillAnchorPos = null;
+        stillSinceMs = 0;
+
+        lastDirect = 0;
+        lastDirectPos = null;
+        lastDirectDim = "";
+        lastDirectHp = -1f;
+        lastDirectMaxHp = 20f;
+    }
+
     /** (Пере)запуск по текущему конфигу. */
     public static synchronized void restart() {
         stop();
@@ -136,8 +175,7 @@ public final class Relay {
         base = url;
         topic = "mtsync-" + hex(sha256("mtsync-topic:" + room)).substring(0, 32);
         key = sha256("mtsync-key:" + room);
-        lastSent = 0;
-        sentDim = "";
+        resetSendState();
         limited = base.contains("ntfy.sh");   // на своём сервере лимиты обычно свои
         synchronized (Relay.class) {
             tokens = 30.0;
@@ -164,7 +202,7 @@ public final class Relay {
             try { s.close(); } catch (Exception ignored) { }
         }
         lastSeen.clear();
-        samples.clear();
+        resetSendState();
         key = null;
         status = "не подключено";
     }
@@ -235,20 +273,19 @@ public final class Relay {
             final double y = p.get("y").getAsDouble();
             final double z = p.get("z").getAsDouble();
             final long ts = p.has("t") ? p.get("t").getAsLong() : 0L;
-            final Vec3 vel = new Vec3(num(p, "vx"), num(p, "vy"), num(p, "vz"));
             // -1 — старая версия друга ещё не шлёт HP
             final float hp = p.has("hp") && !p.get("hp").isJsonNull() ? p.get("hp").getAsFloat() : -1f;
             final float maxHp = p.has("mhp") && !p.get("mhp").isJsonNull() ? p.get("mhp").getAsFloat() : 20f;
 
             // все изменения состояния — в главном потоке клиента
-            Minecraft.getInstance().execute(() -> apply(gen, name, x, y, z, vel, hp, maxHp, dim, server, ts, viaDirect));
+            Minecraft.getInstance().execute(() -> apply(gen, name, x, y, z, hp, maxHp, dim, server, ts, viaDirect));
             return true;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private static void apply(int gen, String name, double x, double y, double z, Vec3 vel, float hp, float maxHp,
+    private static void apply(int gen, String name, double x, double y, double z, float hp, float maxHp,
                               String dim, String server, long ts, boolean viaDirect) {
         if (gen != generation) return;
         Minecraft mc = Minecraft.getInstance();
@@ -274,8 +311,8 @@ public final class Relay {
         lastSeen.put(lower, ts);
 
         FriendLocatorClient.config.addFriend(name);
-        FriendLocatorClient.states.update(name, new Vec3(x, y, z), dim, vel, hp, maxHp, viaDirect);
-        rxNote = "получено от " + name;
+        FriendLocatorClient.states.update(name, new Vec3(x, y, z), dim, hp, maxHp, viaDirect);
+        rxNote = "получено от " + name + (viaDirect ? " (прямое)" : " (relay)");
     }
 
     // ------------------------------------------------------------------ отправка
@@ -286,33 +323,42 @@ public final class Relay {
         if (k == null || mc.player == null || mc.getConnection() == null) return;
         long now = System.currentTimeMillis();
         Vec3 pos = mc.player.position();
-
-        // копим позиции за последние ~1.5 с, чтобы оценить скорость
-        samples.addLast(new double[]{now, pos.x, pos.y, pos.z});
-        while (samples.size() > 2 && now - (long) samples.peekFirst()[0] > 1500) samples.removeFirst();
-
         String dim = mc.player.level().dimension().identifier().toString();
+        float hp = mc.player.getHealth();
+        float maxHp = mc.player.getMaxHealth();
 
         // есть прямое соединение — шлём по нему часто и не трогаем ntfy
         if (Direct.isUp()) {
-            tickDirect(mc, k, now, pos, dim);
+            tickDirect(mc, k, now, pos, dim, hp, maxHp);
             return;
         }
 
         if (now < blockedUntil) return; // сервер сказал «слишком часто» — ждём
 
+        // отслеживаем, стоит ли игрок на месте для досылки финальной точки остановки
+        if (stillAnchorPos == null || stillAnchorPos.distanceToSqr(pos) >= STILL_EPS_SQR) {
+            stillAnchorPos = pos;
+            stillSinceMs = now;
+        }
+
         boolean first = lastSent == 0;
         boolean dimChanged = !dim.equals(sentDim);
+        boolean hpChanged = !first && (Math.abs(hp - sentHp) >= 0.05f || Math.abs(maxHp - sentMaxHp) >= 0.05f);
         long since = now - lastSent;
+        long minInterval = FriendLocatorClient.config.minSendIntervalMs;
 
-        // насколько реальная позиция ушла от той, что сейчас видит друг (он едет по последней скорости)
-        double err = 0.0;
-        if (!first && !dimChanged) {
-            double el = Math.min(FriendStates.PREDICT_MAX_S, since / 1000.0);
-            err = sentPos.add(sentVel.scale(el)).distanceTo(pos);
-        }
-        boolean event = first || dimChanged
-                || (err > ERROR_BLOCKS && since >= FriendLocatorClient.config.minSendIntervalMs);
+        // реальное смещение от последней отправленной точки (без предугадывания скорости)
+        double movedDist = (first || dimChanged) ? 0.0 : sentPos.distanceTo(pos);
+
+        // досылка финальной точки остановки: постояли ~280 мс и текущая точка отличается от отправленной > 0.15 блока
+        boolean settledStop = !first && !dimChanged
+                && (now - stillSinceMs >= STOP_SETTLE_MS)
+                && movedDist > STOP_SETTLE_DIST
+                && since >= minInterval;
+
+        boolean event = first || dimChanged || hpChanged
+                || (movedDist > ERROR_BLOCKS && since >= minInterval)
+                || settledStop;
         boolean heartbeat = since >= HEARTBEAT_MS;
         if (!event && !heartbeat) return;
 
@@ -320,14 +366,14 @@ public final class Relay {
         if (!ok && heartbeat) ok = takeToken(now, 0.0);
         if (!ok) return;
 
-        double[] v = estimateVelocity(now, pos);
         lastSent = now;
         sentPos = pos;
-        sentVel = new Vec3(v[0], v[1], v[2]);
         sentDim = dim;
+        sentHp = hp;
+        sentMaxHp = maxHp;
 
         try {
-            String body = encrypt(buildPayload(mc, pos, v, dim, now), k);
+            String body = encrypt(buildPayload(mc, pos, dim, hp, maxHp, now), k);
             HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/" + topic))
                     .header("Cache", "no")     // не хранить сообщения на сервере
                     .header("Firebase", "no")
@@ -351,48 +397,42 @@ public final class Relay {
         }
     }
 
-    private static long lastDirect = 0;
-    private static Vec3 lastDirectPos = null;
-
-    /** Прямой канал: до 10 раз в секунду при движении, раз в секунду на месте. */
-    private static void tickDirect(Minecraft mc, byte[] k, long now, Vec3 pos, String dim) {
+    /** Прямой канал: ~16 Гц (60 мс) при движении, раз в секунду на месте, мгновенно при смене измерения/HP. */
+    private static void tickDirect(Minecraft mc, byte[] k, long now, Vec3 pos, String dim, float hp, float maxHp) {
+        boolean first = lastDirect == 0 || lastDirectPos == null;
+        boolean dimChanged = !dim.equals(lastDirectDim);
+        boolean hpChanged = !first && (Math.abs(hp - lastDirectHp) >= 0.05f || Math.abs(maxHp - lastDirectMaxHp) >= 0.05f);
         boolean moved = lastDirectPos == null || lastDirectPos.distanceToSqr(pos) > 0.0004;
-        if (now - lastDirect < (moved ? 100 : 1000)) return;
+
+        if (!first && !dimChanged && !hpChanged) {
+            long interval = moved ? DIRECT_MOVE_INTERVAL_MS : DIRECT_IDLE_INTERVAL_MS;
+            if (now - lastDirect < interval) return;
+        }
+
         lastDirect = now;
         lastDirectPos = pos;
+        lastDirectDim = dim;
+        lastDirectHp = hp;
+        lastDirectMaxHp = maxHp;
         try {
-            String body = encrypt(buildPayload(mc, pos, estimateVelocity(now, pos), dim, now), k);
+            String body = encrypt(buildPayload(mc, pos, dim, hp, maxHp, now), k);
             Direct.broadcast(body.getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
     }
 
-    /** Скорость (блоков/с) по позициям за последние ~1.5 с. */
-    private static double[] estimateVelocity(long now, Vec3 pos) {
-        double vx = 0, vy = 0, vz = 0;
-        double[] old = samples.peekFirst();
-        double dt = (now - (long) old[0]) / 1000.0;
-        if (dt >= 0.3) {
-            vx = (pos.x - old[1]) / dt;
-            vy = (pos.y - old[2]) / dt;
-            vz = (pos.z - old[3]) / dt;
-            // телепорт / смена измерения — это не скорость
-            if (Math.sqrt(vx * vx + vy * vy + vz * vz) > 80) { vx = 0; vy = 0; vz = 0; }
-        }
-        return new double[]{vx, vy, vz};
-    }
-
-    private static String buildPayload(Minecraft mc, Vec3 pos, double[] v, String dim, long now) {
+    private static String buildPayload(Minecraft mc, Vec3 pos, String dim, float hp, float maxHp, long now) {
         JsonObject o = new JsonObject();
         o.addProperty("n", mc.player.getGameProfile().name());
         o.addProperty("x", Math.round(pos.x * 100.0) / 100.0);
         o.addProperty("y", Math.round(pos.y * 100.0) / 100.0);
         o.addProperty("z", Math.round(pos.z * 100.0) / 100.0);
-        o.addProperty("vx", Math.round(v[0] * 100.0) / 100.0);
-        o.addProperty("vy", Math.round(v[1] * 100.0) / 100.0);
-        o.addProperty("vz", Math.round(v[2] * 100.0) / 100.0);
-        o.addProperty("hp", Math.round(mc.player.getHealth() * 10.0) / 10.0);
-        o.addProperty("mhp", Math.round(mc.player.getMaxHealth() * 10.0) / 10.0);
+        // обратная совместимость формата со старыми версиями мода (экстраполяция отключена)
+        o.addProperty("vx", 0.0);
+        o.addProperty("vy", 0.0);
+        o.addProperty("vz", 0.0);
+        o.addProperty("hp", Math.round(hp * 10.0) / 10.0);
+        o.addProperty("mhp", Math.round(maxHp * 10.0) / 10.0);
         o.addProperty("d", dim);
         o.addProperty("s", currentServer(mc));
         o.addProperty("t", now);
@@ -441,10 +481,6 @@ public final class Relay {
         StringBuilder sb = new StringBuilder();
         for (byte x : b) sb.append(String.format("%02x", x));
         return sb.toString();
-    }
-
-    private static double num(JsonObject o, String k) {
-        return o.has(k) && !o.get(k).isJsonNull() ? o.get(k).getAsDouble() : 0.0;
     }
 
     private static String opt(JsonObject o, String k) {

@@ -58,18 +58,19 @@ public class FriendMarkerRenderer {
         double bottom = sh / 2.0 - 34.0 * s;
 
         String myDim = client.level.dimension().identifier().toString();
-        long now = System.currentTimeMillis();
+        long nowMs = System.currentTimeMillis();
+        long nowNanos = System.nanoTime();
         Font tr = client.font;
 
         for (String name : FriendLocatorClient.config.friends) {
             FriendStates.FriendState st = FriendLocatorClient.states.get(name);
-            if (st.lastUpdate == 0) continue;
-            long age = now - st.lastUpdate;
+            if (!st.hasData()) continue;
+            long age = st.ageMs(nowMs);
             if (age > HIDE_MS) continue;
             boolean stale = age > STALE_MS;
 
             // друг в другом измерении: пересчитываем в координаты нашего (обычный мир <-> нижний)
-            Vec3 pos = DimUtil.convert(st.getSmoothed(now), st.dim, myDim);
+            Vec3 pos = DimUtil.convert(st.getInterpolatedPos(nowNanos), st.dim, myDim);
             if (pos == null) continue; // энд <-> другой мир: сопоставить координаты нельзя
 
             double dist = pos.distanceTo(client.player.position());

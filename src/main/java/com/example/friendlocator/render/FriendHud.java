@@ -3,6 +3,7 @@ package com.example.friendlocator.render;
 import com.example.friendlocator.FriendLocatorClient;
 import com.example.friendlocator.config.FriendConfig;
 import com.example.friendlocator.gui.FriendListScreen;
+import com.example.friendlocator.gui.HudLayoutScreen;
 import com.example.friendlocator.net.PositionSync;
 import com.example.friendlocator.sync.DimUtil;
 import com.example.friendlocator.sync.FriendStates;
@@ -55,8 +56,6 @@ public class FriendHud {
     }
 
     // ------------------------------------------------------------------ пиксель-арт сердечки (как у игрока в HUD)
-    // Форма 8x7, символы: ' '=прозрачно, 'B'=чёрная обводка, 'L'=левая заливка (красная/серая),
-    // 'R'=правая заливка (красная только у полного сердца), 'P'=блик (только у красного), 'D'=тень (только у красного)
     private static final String[] HEART_SHAPE = {
             "  BBBB  ",
             " BLLRRB ",
@@ -68,8 +67,8 @@ public class FriendHud {
     };
     private static final int HEART_W = 8;
     private static final int HEART_H = 7;
-    private static final int HEART_PX = 1;   // размер одной клетки сердца в пикселях экрана (внутри масштаба панели)
-    private static final int HEART_GAP = 1;  // отступ между сердечками
+    private static final int HEART_PX = 1;
+    private static final int HEART_GAP = 1;
     private static final int HEART_STEP = HEART_W * HEART_PX + HEART_GAP;
 
     private static final int HEART_OUTLINE = 0xFF000000;
@@ -122,7 +121,7 @@ public class FriendHud {
         }
     }
 
-    /** Границы главной панели (координаты, либо всё вместе) — для перетаскивания в меню. */
+    /** Границы главной панели (координаты, либо всё вместе) — для перетаскивания. */
     private static final Bounds mainBounds = new Bounds();
     /** Границы отдельного модуля HP (используется только при layout = separate). */
     private static final Bounds hpBounds = new Bounds();
@@ -135,6 +134,8 @@ public class FriendHud {
     public static boolean hpContains(double mx, double my) { return hpBounds.contains(mx, my); }
     public static int hpPanelX() { return hpBounds.x + 2; }
     public static int hpPanelY() { return hpBounds.y + 2; }
+
+    public static void clearHpBounds() { hpBounds.w = 0; }
 
     /** Совместимость: используется старым кодом как «главная панель». */
     public static boolean contains(double mx, double my) { return mainContains(mx, my); }
@@ -154,8 +155,10 @@ public class FriendHud {
         if (FriendLocatorClient.config.showWorldMarkers) {
             FriendMarkerRenderer.render(graphics, client);
         }
-        // пока открыто меню мода, панель(и) рисует само меню — поверх размытия фона
-        if (client.gui.screen() instanceof FriendListScreen) return;
+        // пока открыто меню мода или редактор позиции HUD — панели не дублируем поверх них
+        if (client.gui.screen() instanceof FriendListScreen || client.gui.screen() instanceof HudLayoutScreen) {
+            return;
+        }
 
         FriendConfig cfg = FriendLocatorClient.config;
         if (cfg.showHud) {
@@ -241,7 +244,6 @@ public class FriendHud {
             int xx = 0;
             for (Seg seg : r.segs()) {
                 if (seg.isHearts()) {
-                    // сердечки чуть ниже центра строки текста (высота ряда сердец меньше высоты строки в 10px)
                     xx += drawHeartsRow(graphics, xx, yy + (10 - HEART_H * HEART_PX) / 2, seg);
                 } else {
                     graphics.text(tr, seg.text(), xx, yy, 0xFF000000 | seg.color(), true);
@@ -257,7 +259,7 @@ public class FriendHud {
 
     private static List<Row> buildRows(Minecraft client, Content content) {
         FriendConfig cfg = FriendLocatorClient.config;
-        long now = System.currentTimeMillis();
+        long nowNanos = System.nanoTime();
         String myDim = client.level.dimension().identifier().toString();
 
         List<Row> rows = new ArrayList<>();
@@ -275,12 +277,12 @@ public class FriendHud {
                 rows.add(Row.of(Seg.text(name + " — не в сети", COLOR_NAME_OFFLINE)));
                 continue;
             }
-            if (st.lastUpdate == 0) {
+            if (!st.hasData()) {
                 rows.add(Row.of(Seg.text(name + " — ожидание данных", nameColor)));
                 continue;
             }
 
-            Vec3 p = st.getSmoothed(now);
+            Vec3 p = st.getInterpolatedPos(nowNanos);
 
             // сегменты измерений (координаты) — каждый со своим цветом
             List<Seg> dimSegs = buildDimSegs(cfg, st.dim, p);
@@ -311,7 +313,6 @@ public class FriendHud {
             }
 
             if (FriendConfig.LAYOUT_VERTICAL.equals(cfg.layout)) {
-                // отдельные строки: имя(+расстояние), HP, координаты — порядок HP/координат настраиваемый
                 List<Seg> nameRow = new ArrayList<>();
                 nameRow.add(nameSeg);
                 if (distSeg != null) nameRow.add(distSeg);
@@ -324,7 +325,6 @@ public class FriendHud {
                 rows.addAll(coordRows);
                 if (!hpSegs.isEmpty() && !cfg.hpBeforeCoords) rows.add(new Row(hpSegs));
             } else {
-                // одна строка: имя + (координаты/HP в выбранном порядке) + расстояние
                 List<Seg> line = new ArrayList<>();
                 line.add(nameSeg);
                 line.add(Seg.text("  ", COLOR_SEP));
