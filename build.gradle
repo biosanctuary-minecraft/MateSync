@@ -11,9 +11,8 @@ base {
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    // 26.2 не обфусцирован: классы и методы уже названы так, как у Mojang
-    // (MinecraftClient/DrawContext/Text/Vec3d из Yarn для этой версии не существуют
-    // вовсе — отсюда и "cannot find symbol" на них), отдельный mappings-блок не нужен.
+    // 26.3 не обфусцирован: классы и методы уже названы так, как у Mojang,
+    // отдельный mappings-блок не нужен.
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 }

@@ -12,10 +12,9 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
-import org.lwjgl.glfw.GLFW;
 
 public class FriendLocatorClient implements ClientModInitializer {
 
@@ -34,9 +33,9 @@ public class FriendLocatorClient implements ClientModInitializer {
         config = FriendConfig.load();
 
         openKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.friendlocator.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, CATEGORY));
+                "key.friendlocator.open", InputConstants.Type.KEYBOARD, InputConstants.KEY_K, CATEGORY));
         hudKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.friendlocator.hud", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, CATEGORY));
+                "key.friendlocator.hud", InputConstants.Type.KEYBOARD, InputConstants.KEY_J, CATEGORY));
 
         // на сервере — подключаемся к комнате, при выходе — сбрасываем всё временное
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> Relay.restart());

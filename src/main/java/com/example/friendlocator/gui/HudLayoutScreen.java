@@ -255,7 +255,7 @@ public class HudLayoutScreen extends Screen {
             stepScale(1);
             return true;
         }
-        if (key == InputConstants.KEY_MINUS || key == 333) {
+        if (key == InputConstants.KEY_MINUS) {
             stepScale(-1);
             return true;
         }
